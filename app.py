@@ -102,7 +102,7 @@ st.markdown(
 
 # --- FUNGSI NORMALISASI & PENILAIAN ---
 HARAKAT_RE = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
-PUNCT_RE = re.compile(r"""[«»"'،.؛:؟!—\-]""")
+PUNCT_CHARS = set('«»"\'،.؛:؟!—-')
 
 
 def normalisasi_arab(teks: str, abaikan_harakat: bool = True, norm_alif: bool = False) -> str:
@@ -111,7 +111,7 @@ def normalisasi_arab(teks: str, abaikan_harakat: bool = True, norm_alif: bool = 
         hasil = HARAKAT_RE.sub("", hasil)
     if norm_alif:
         hasil = re.sub(r"[إأآا]", "ا", hasil)
-    hasil = PUNCT_RE.sub(" ", hasil)
+    hasil = "".join(" " if ch in PUNCT_CHARS else ch for ch in hasil)
     return re.sub(r"\s+", " ", hasil).strip()
 
 
@@ -159,4 +159,107 @@ if "riwayat" not in st.session_state:
 
 # --- HEADER ---
 st.markdown('<div class="arabic-title">خَرِيطَةُ الْإِمْلَاءِ — الْبَابُ الثَّالِثُ</div>', unsafe_allow_html=True)
-st.markdown('<div style="text-align:center;"><span class="arabic-subtitle">الْإِم
+st.markdown('<div style="text-align:center;"><span class="arabic-subtitle">الْإِمْلَاءُ الِاسْتِمَاعِيُّ (الْحَذْفُ وَالزِّيَادَةُ)</span></div>', unsafe_allow_html=True)
+st.markdown(
+    """
+    <div class="instruction-box">
+        <b>التعليمات:</b> اسْتَمِعْ إِلَى الْمَقْطَعِ الصَّوْتِيِّ جَيِّدًا، ثُمَّ اكْتُبْ مَا تَسْمَعُهُ فِي الْخَانَاتِ التَّالِيَةِ دُونَ تَفْعِيلِ التَّصْحِيحِ التِّلْقَائِيِّ.
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# --- SIDEBAR ---
+with st.sidebar:
+    st.header("Pengaturan")
+    nama = st.text_input("Nama / NIM", value="")
+    level = st.selectbox("Pilih Mustawa:", list(DATA_ISTIMAI.keys()))
+    abaikan_harakat = st.checkbox("Abaikan Harakat saat menilai", value=True)
+    norm_alif = st.checkbox("Samakan bentuk Alif/Hamzah (إ أ آ ا)", value=False)
+    kirim_otomatis = st.checkbox("Kirim rekap ke Google Sheets", value=False)
+
+level_data = DATA_ISTIMAI[level]
+st.subheader(f"{level} — {level_data['desc']}")
+
+# --- PEMUTAR AUDIO (DENGAN FALLBACK) ---
+audio_url = level_data.get("audio_url", "").strip()
+if audio_url:
+    st.audio(audio_url)
+else:
+    st.info("الصوت غير متاح حاليًا؛ يمكنك رفع ملف MP3 للتجربة أو الاعتماد على الإملاء المباشر من المعلم.")
+
+uploaded_audio = st.file_uploader("Atau unggah audio latihan lokal (MP3/WAV/M4A)", type=["mp3", "wav", "m4a"])
+if uploaded_audio is not None:
+    st.audio(uploaded_audio)
+
+# --- FORM JAWABAN ---
+with st.form(key=f"form_istimai_{level}"):
+    jawaban_map = {}
+    for item in level_data["items"]:
+        idx = item["id"]
+        height = 68 if "١" in level else (90 if "٢" in level else 135)
+        jawaban_map[idx] = st.text_area(
+            f"رقم {idx}:",
+            height=height,
+            key=f"ist_{level}_{idx}",
+            placeholder="اكتب ما تسمعه هنا...",
+        )
+    submit = st.form_submit_button("✅ تَصْحِيحُ الْإِجَابَةِ", use_container_width=True)
+
+# --- HASIL KOREKSI ---
+if submit:
+    total = 0.0
+    st.markdown("### 📊 النتيجة والتحليل")
+    detail_rows = []
+
+    for item in level_data["items"]:
+        idx = item["id"]
+        target = item["text"]
+        jwb = jawaban_map[idx]
+        res = nilai_item(target, jwb, abaikan_harakat, norm_alif)
+        total += res["skor"]
+        detail_rows.append({"id": idx, "skor": res["skor"], "jawaban": jwb})
+
+        label_status = "ممتاز" if res["skor"] == 100 else ("قريب" if res["skor"] >= 80 else "يحتاج مراجعة")
+        with st.expander(f"رقم {idx} — {res['skor']}% ({label_status})", expanded=(res["skor"] < 100)):
+            st.caption(f"الفكرة الإملائية: {item['rule']}")
+            st.markdown(f'<div class="arabic-card"><b>النموذج:</b> {target}</div>', unsafe_allow_html=True)
+            spans = [
+                f'<span class="{{"ok":"tok-ok","missing":"tok-miss","extra":"tok-extra"}}[st_tok]}">{w}</span>'
+                for st_tok, w in res["tokens"]
+            ]
+            st.markdown(
+                f'<div class="arabic-card" style="font-size:20px;">{" ".join(spans) if spans else "<i>(لم يُكتب شيء)</i>"}</div>',
+                unsafe_allow_html=True,
+            )
+
+    rata = round(total / len(level_data["items"]), 1)
+    st.success(f"🎯 المتوسط العام ({level}): {rata}%")
+
+    catatan = {
+        "Waktu": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "Nama": nama.strip() or "Anonim",
+        "Bab": "Bab 3 - Istima'",
+        "Mustawa": level,
+        "Rata-rata (%)": rata,
+    }
+    st.session_state.riwayat.append(catatan)
+
+    if kirim_otomatis:
+        ok, msg = kirim_sheets({**catatan, "detail": detail_rows})
+        (st.toast if ok else st.warning)(msg)
+
+# --- EKSPOR CSV ---
+if st.session_state.riwayat:
+    st.markdown("---")
+    buf = io.StringIO()
+    cols = ["Waktu", "Nama", "Bab", "Mustawa", "Rata-rata (%)"]
+    writer = csv.DictWriter(buf, fieldnames=cols)
+    writer.writeheader()
+    writer.writerows(st.session_state.riwayat)
+    st.download_button(
+        "📥 Unduh Rekap CSV",
+        data=buf.getvalue().encode("utf-8-sig"),
+        file_name=f"rekap_imla_istimai_bab3_{datetime.now().strftime('%Y%m%d')}.csv",
+        mime="text/csv",
+    )
