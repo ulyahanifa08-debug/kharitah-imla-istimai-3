@@ -1,191 +1,227 @@
+import asyncio
+import concurrent.futures
 import csv
 import difflib
+import hashlib
+import html
 import io
+import os
 import re
+import shutil
+import unicodedata
 from datetime import datetime
+from pathlib import Path
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
+# ---------------------------------------------------------------------------
+# 1. KONFIGURASI HALAMAN & TEMA (Selaras dengan خَرِيطَةُ الْإِمْلَاءِ)
+# ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="خريطة الإملاء - الإملاء الاستماعي (الباب ٣)",
+    page_title="خَرِيطَةُ الْإِمْلَاءِ — الإملاء الاستماعي (الباب ٣)",
     page_icon="🎧",
     layout="centered",
+    initial_sidebar_state="collapsed",
 )
 
-# --- DATA SOAL BAB 3 (الحذف والزيادة) ---
-DATA_ISTIMAI = {
-    "المستوى ١ (مبتدئ)": {
-        "desc": "مفردات وتراكيب إضافية (تُقرأ ٣ مرات)",
-        "audio_url": "",  # Isi link MP3 / Drive / GitHub Release jika sudah siap
-        "items": [
-            {"id": 1, "text": "هٰذَا", "rule": "حذف الألف"},
-            {"id": 2, "text": "لٰكِنَّ", "rule": "حذف الألف"},
-            {"id": 3, "text": "أُولُو الْعِلْمِ", "rule": "زيادة الواو + إضافة"},
-            {"id": 4, "text": "أُولَاتُ الْأَلْبَابِ", "rule": "زيادة الواو"},
-            {"id": 5, "text": "عَمْرُو بْنُ الْعَاصِ", "rule": "واو فارقة + حذف همزة ابن"},
-            {"id": 6, "text": "عَمْرًا", "rule": "سقوط الواو في النصب"},
-            {"id": 7, "text": "مُهَنْدِسُو الشَّرِكَةِ", "rule": "حذف النون للإضافة"},
-            {"id": 8, "text": "مِائَةُ طَالِبٍ", "rule": "زيادة الألف"},
-            {"id": 9, "text": "لَمْ يَدْعُ", "rule": "حذف حرف العلة للجزم"},
-            {"id": 10, "text": "يَدْعُو", "rule": "واو أصلية"},
-        ],
-    },
-    "المستوى ٢ (متوسط)": {
-        "desc": "جمل كاملة (تُقرأ مرتين ثم مجزأة)",
-        "audio_url": "",
-        "items": [
-            {"id": 1, "text": "هٰذَا كِتَابُ النَّحْوِ، وَذٰلِكَ مَرْجِعُ الْإِمْلَاءِ.", "rule": "حذف الألف في أسماء الإشارة"},
-            {"id": 2, "text": "حَضَرَ مُعَلِّمُو الْمَدْرَسَةِ ثُمَّ خَرَجُوا بَعْدَ الِاجْتِمَاعِ.", "rule": "حذف النون + ألف فارقة"},
-            {"id": 3, "text": "رَأَيْتُ عَمْرًا، لٰكِنَّ أَخَاهُ لَمْ يَأْتِ.", "rule": "سقوط واو عمرو + حذف الألف"},
-            {"id": 4, "text": "لَا تَنْسَ مَا تَعَلَّمْتَ، فَالْعِلْمُ نُورٌ.", "rule": "حذف حرف العلة"},
-        ],
-    },
-    "المستوى ٣ (متقدم)": {
-        "desc": "نصوص أكاديمية (قراءة كاملة ثم مراجعة)",
-        "audio_url": "",
-        "items": [
-            {
-                "id": 1,
-                "text": "تُعَدُّ مَسَائِلُ الْحَذْفِ وَالزِّيَادَةِ مِنْ أَدَقِّ مَبَاحِثِ الرَّسْمِ الْإِمْلَائِيِّ؛ إِذْ يَظْهَرُ الْفَرْقُ بَيْنَ «عَمْرُو بْنِ الْعَاصِ» وَ«عُمَرَ» عِنْدَ غِيَابِ الشَّكْلِ، كَمَا يَتَأَكَّدُ حَذْفُ النُّونِ فِي «أُولُو الْعِلْمِ» وَ«مُعَلِّمُو الْبَحْثِ» عِنْدَ الْإِضَافَةِ.",
-                "rule": "التمييز الإملائي والدلالي للحذف والزيادة",
-            },
-            {
-                "id": 2,
-                "text": "وَيَلْزَمُ الْكَاتِبَ التَّفْرِيقُ بَيْنَ وَاوِ الْجَمَاعَةِ الْمَقْرُونَةِ بِالْأَلِفِ الْفَارِقَةِ فِي «كِتَابَةٍ فِعْلِيَّةٍ كَتَبُوا» وَبَيْنَ الْوَاوِ الْأَصْلِيَّةِ الَّتِي تَسْقُطُ جَازِمَةً فِي مِثْلِ «لَمْ يَدْعُ».",
-                "rule": "واو الجماعة والألف الفارقة مقابل الواو الأصلية",
-            },
-        ],
-    },
-}
+PRIMARY = "#2bb5a0"
+PRIMARY_DARK = "#1f8f7e"
+PRIMARY_SOFT = "#eaf8f6"
+BORDER_SOFT = "#b8e6de"
+TTS_CACHE_DIR = Path("/tmp/kharitah_imla_tts")
 
-# --- CSS TEMA PASTEL MINT & RTL ---
 st.markdown(
-    """
+    f"""
     <style>
-        .stApp { background-color: #FAF9F6; }
-        .arabic-title {
-            direction: rtl; text-align: center; color: #2B5B6C;
-            font-family: 'Amiri', 'Traditional Arabic', serif;
-            font-size: 32px; font-weight: bold; margin-bottom: 4px;
-        }
-        .arabic-subtitle {
-            direction: rtl; text-align: center; background-color: #DDF2EE;
-            color: #1F4E5F; padding: 6px 18px; border-radius: 20px;
-            font-size: 17px; font-weight: bold; display: inline-block;
-        }
-        .instruction-box {
-            direction: rtl; text-align: right; background-color: #F2F7F6;
-            border-right: 4px solid #68B0AB; padding: 12px 16px;
-            border-radius: 8px; color: #222; font-size: 16px; margin: 14px 0;
-        }
-        .arabic-card {
-            direction: rtl; text-align: right; background: #FFFFFF;
-            border-right: 5px solid #68B0AB; border-radius: 10px;
-            padding: 14px 18px; margin: 8px 0;
-            font-family: 'Amiri', 'Traditional Arabic', serif;
-            font-size: 22px; line-height: 2.0; color: #222;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.04);
-        }
-        textarea {
-            direction: rtl !important; text-align: right !important;
-            font-family: 'Amiri', 'Traditional Arabic', serif !important;
-            font-size: 20px !important; line-height: 1.8 !important;
-        }
-        .tok-ok { background: #E3F6EC; color: #166534; padding: 2px 6px; border-radius: 5px; margin: 0 2px; }
-        .tok-miss { background: #FEE2E2; color: #991B1B; padding: 2px 6px; border-radius: 5px; margin: 0 2px; text-decoration: underline; }
-        .tok-extra { background: #FEF3C7; color: #92400E; padding: 2px 6px; border-radius: 5px; margin: 0 2px; }
+    @import url('https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
+    html, body, [class*="css"] {{
+        font-family: 'Plus Jakarta Sans', sans-serif;
+    }}
+    .hero-card {{
+        background: linear-gradient(135deg, {PRIMARY} 0%, {PRIMARY_DARK} 100%);
+        color: #ffffff;
+        padding: 1.4rem 1.6rem;
+        border-radius: 16px;
+        text-align: center;
+        margin-bottom: 1.2rem;
+        box-shadow: 0 6px 18px rgba(43, 181, 160, 0.22);
+    }}
+    .hero-title-ar {{
+        font-family: 'Amiri', 'Traditional Arabic', 'Noto Naskh Arabic', serif;
+        font-size: 2.3rem;
+        font-weight: 700;
+        direction: rtl;
+        margin: 0;
+        line-height: 1.35;
+    }}
+    .hero-sub-ar {{
+        font-family: 'Noto Naskh Arabic', 'Traditional Arabic', serif;
+        font-size: 1.15rem;
+        direction: rtl;
+        opacity: 0.96;
+        margin: 0.2rem 0 0.35rem 0;
+    }}
+    .hero-sub-id {{
+        font-size: 0.9rem;
+        opacity: 0.9;
+        margin: 0;
+    }}
+    .rtl-box {{
+        direction: rtl;
+        text-align: right;
+        font-family: 'Noto Naskh Arabic', 'Traditional Arabic', 'Amiri', serif;
+        font-size: 1.15rem;
+        line-height: 1.8;
+    }}
+    .info-card {{
+        background-color: {PRIMARY_SOFT};
+        border: 1px solid {BORDER_SOFT};
+        border-right: 5px solid {PRIMARY};
+        border-radius: 12px;
+        padding: 0.95rem 1.1rem;
+        margin-bottom: 1rem;
+    }}
+    .warn-pill {{
+        background-color: #fff6e5;
+        border: 1px solid #f5d28c;
+        border-right: 5px solid #e09f2d;
+        border-radius: 10px;
+        padding: 0.7rem 1rem;
+        margin-bottom: 1rem;
+        font-size: 0.92rem;
+        color: #5c3d00;
+    }}
+    .audio-card {{
+        background-color: #ffffff;
+        border: 1.5px solid {BORDER_SOFT};
+        border-radius: 14px;
+        padding: 1rem 1.15rem;
+        margin-bottom: 0.95rem;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+    }}
+    .item-label-ar {{
+        direction: rtl;
+        text-align: right;
+        font-family: 'Noto Naskh Arabic', 'Traditional Arabic', serif;
+        font-size: 1.05rem;
+        font-weight: 600;
+        color: {PRIMARY_DARK};
+        margin: 0.55rem 0 0.15rem 0;
+    }}
+    input[type="text"], textarea {{
+        direction: rtl !important;
+        text-align: right !important;
+        font-family: 'Noto Naskh Arabic', 'Traditional Arabic', 'Amiri', serif !important;
+        font-size: 1.22rem !important;
+    }}
+    div.stButton > button, div.stFormSubmitButton > button, div.stDownloadButton > button {{
+        background-color: {PRIMARY};
+        color: #ffffff;
+        border: none;
+        border-radius: 10px;
+        font-weight: 600;
+        padding: 0.5rem 1.1rem;
+    }}
+    div.stButton > button:hover, div.stFormSubmitButton > button:hover, div.stDownloadButton > button:hover {{
+        background-color: {PRIMARY_DARK};
+        color: #ffffff;
+    }}
+    .eval-item {{
+        border: 1px solid #e5ecea;
+        border-radius: 10px;
+        padding: 0.75rem 0.95rem;
+        margin-bottom: 0.65rem;
+        background: #ffffff;
+    }}
+    .eval-ok {{
+        border-right: 5px solid #2bb5a0;
+        background: #f3fbf9;
+    }}
+    .eval-err {{
+        border-right: 5px solid #d9534f;
+        background: #fff7f7;
+    }}
+    .w-ok {{
+        background: #d8f3ee;
+        color: #0e5a4e;
+        padding: 1px 6px;
+        border-radius: 6px;
+        margin: 0 2px;
+        display: inline-block;
+    }}
+    .w-err {{
+        background: #ffd9d8;
+        color: #8b1e1b;
+        padding: 1px 6px;
+        border-radius: 6px;
+        margin: 0 2px;
+        text-decoration: underline wavy #d9534f;
+        display: inline-block;
+    }}
+    .w-miss {{
+        background: #f2f2f2;
+        color: #666;
+        padding: 1px 6px;
+        border-radius: 6px;
+        margin: 0 2px;
+        font-style: italic;
+        display: inline-block;
+    }}
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# --- FUNGSI NORMALISASI & PENILAIAN ---
-HARAKAT_RE = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
-PUNCT_CHARS = set('«»"\'،.؛:؟!—-')
 
-
-def normalisasi_arab(teks: str, abaikan_harakat: bool = True, norm_alif: bool = False) -> str:
-    hasil = (teks or "").strip()
-    if abaikan_harakat:
-        hasil = HARAKAT_RE.sub("", hasil)
-    if norm_alif:
-        hasil = re.sub(r"[إأآا]", "ا", hasil)
-    hasil = "".join(" " if ch in PUNCT_CHARS else ch for ch in hasil)
-    return re.sub(r"\s+", " ", hasil).strip()
-
-
-def nilai_item(target: str, jawaban: str, abaikan_harakat: bool, norm_alif: bool) -> dict:
-    t_norm = normalisasi_arab(target, abaikan_harakat, norm_alif)
-    j_norm = normalisasi_arab(jawaban, abaikan_harakat, norm_alif)
-    skor = round(difflib.SequenceMatcher(None, t_norm, j_norm).ratio() * 100, 1)
-
-    t_kata = t_norm.split()
-    j_kata = j_norm.split()
-    matcher = difflib.SequenceMatcher(None, t_kata, j_kata)
-    tokens = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for w in j_kata[j1:j2]:
-                tokens.append(("ok", w))
-        elif tag in ("replace", "delete"):
-            for w in t_kata[i1:i2]:
-                tokens.append(("missing", w))
-        if tag in ("replace", "insert"):
-            for w in j_kata[j1:j2]:
-                tokens.append(("extra", w))
-    return {"skor": skor, "tokens": tokens}
-
-
-def kirim_sheets(payload: dict) -> tuple[bool, str]:
-    url = str(st.secrets.get("APPS_SCRIPT_URL", "")).strip()
-    if not url:
-        return False, "APPS_SCRIPT_URL belum diatur di Secrets."
-    token = str(st.secrets.get("GSHEET_TOKEN", "")).strip()
-    if token:
-        payload["token"] = token
+# ---------------------------------------------------------------------------
+# 2. UTILITAS SECRETS, PARAMETER URL & BANK SOAL (BAB 3: الْحَذْفُ وَالزِّيَادَةُ)
+# ---------------------------------------------------------------------------
+def get_secret(key: str, default: str = "") -> str:
     try:
-        resp = requests.post(url, json=payload, timeout=10)
-        if resp.status_code in (200, 201):
-            return True, "Terkirim ke Google Sheets."
-        return False, f"Gagal kirim (HTTP {resp.status_code})."
-    except Exception as exc:
-        return False, f"Error koneksi: {exc}"
+        return str(st.secrets.get(key, default)).strip()
+    except Exception:
+        return default
 
 
-# --- STATE ---
-if "riwayat" not in st.session_state:
-    st.session_state.riwayat = []
+def get_param(key: str, default: str = "") -> str:
+    try:
+        val = st.query_params.get(key, default)
+        if isinstance(val, list):
+            return str(val[0]) if val else default
+        return str(val)
+    except Exception:
+        return default
 
-# --- HEADER ---
-st.markdown('<div class="arabic-title">خَرِيطَةُ الْإِمْلَاءِ — الْبَابُ الثَّالِثُ</div>', unsafe_allow_html=True)
-st.markdown('<div style="text-align:center;"><span class="arabic-subtitle">الْإِمْلَاءُ الِاسْتِمَاعِيُّ (الْحَذْفُ وَالزِّيَادَةُ)</span></div>', unsafe_allow_html=True)
-st.markdown(
-    """
-    <div class="instruction-box">
-        <b>التعليمات:</b> اسْتَمِعْ إِلَى الْمَقْطَعِ الصَّوْتِيِّ جَيِّدًا، ثُمَّ اكْتُبْ مَا تَسْمَعُهُ فِي الْخَانَاتِ التَّالِيَةِ دُونَ تَفْعِيلِ التَّصْحِيحِ التِّلْقَائِيِّ.
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
-# --- SIDEBAR ---
-with st.sidebar:
-    st.header("Pengaturan")
-    nama = st.text_input("Nama / NIM", value="")
-    level = st.selectbox("Pilih Mustawa:", list(DATA_ISTIMAI.keys()))
-    abaikan_harakat = st.checkbox("Abaikan Harakat saat menilai", value=True)
-    norm_alif = st.checkbox("Samakan bentuk Alif/Hamzah (إ أ آ ا)", value=False)
-    kirim_otomatis = st.checkbox("Kirim rekap ke Google Sheets", value=False)
+VOICE_OPTIONS = {
+    "Hamed — Pria (Saudi, Fuṣḥā)": "ar-SA-HamedNeural",
+    "Zariyah — Wanita (Saudi, Fuṣḥā)": "ar-SA-ZariyahNeural",
+    "Shakir — Pria (Mesir, Fuṣḥā)": "ar-EG-ShakirNeural",
+    "Salma — Wanita (Mesir, Fuṣḥā)": "ar-EG-SalmaNeural",
+}
 
-level_data = DATA_ISTIMAI[level]
-st.subheader(f"{level} — {level_data['desc']}")
+ARABIC_ORD = [
+    "الْأُولَى",
+    "الثَّانِيَةُ",
+    "الثَّالِثَةُ",
+    "الرَّابِعَةُ",
+    "الْخَامِسَةُ",
+    "السَّادِسَةُ",
+    "السَّابِعَةُ",
+    "الثَّامِنَةُ",
+    "التَّاسِعَةُ",
+    "الْعَاشِرَةُ",
+    "الْحَادِيَةَ عَشْرَةَ",
+    "الثَّانِيَةَ عَشْرَةَ",
+    "الثَّالِثَةَ عَشْرَةَ",
+    "الرَّابِعَةَ عَشْرَةَ",
+    "الْخَامِسَةَ عَشْرَةَ",
+]
 
-# --- PEMUTAR AUDIO (DENGAN FALLBACK) ---
-audio_url = level_data.get("audio_url", "").strip()
-if audio_url:
-    st.audio(audio_url)
-else:
-    st.info("الصوت غير متاح حاليًا؛ يمكنك رفع ملف MP3 للتجربة أو الاعتماد على الإملاء المباشر من المعلم.")
-
-uploaded_audio = st.file_uploader("Atau unggah audio latihan lokal (MP3/WAV/M
+DATA_SOAL = {
+    "3": {
+        "judul_ar": "الْفَصْلُ الثَّالِثُ: الْحَذْفُ وَالزِّيَادَةُ",
+        "judul_id": "Bab 3: Al-Hadzf wa
