@@ -3,6 +3,7 @@ import concurrent.futures
 import csv
 import difflib
 import hashlib
+import hmac
 import html
 import io
 import os
@@ -195,6 +196,13 @@ def get_param(key: str, default: str = "") -> str:
         return str(val)
     except Exception:
         return default
+
+
+def verify_admin_password(entered_pw: str) -> bool:
+    expected_pw = get_secret("ADMIN_PASSWORD")
+    if not entered_pw or not expected_pw:
+        return False
+    return hmac.compare_digest(entered_pw.encode("utf-8"), expected_pw.encode("utf-8"))
 
 
 VOICE_OPTIONS = {
@@ -684,7 +692,7 @@ def render_audio_section(bab: str, level_id: str, cfg: dict) -> str:
 # 4. NORMALISASI & EVALUASI ARAB (Mode Ketat Rasm Bab 3)
 # ---------------------------------------------------------------------------
 HARAKAT_LOOSE_RE = re.compile(r"[\u064B-\u0652\u0670\u0640]")
-HARAKAT_STRICT_RE = re.compile(r"[\u064B-\u0652\u0640]")  # \u0670 (dagger alif) dijaga
+HARAKAT_STRICT_RE = re.compile(r"[\u064B-\u0652\u0640]")
 INVISIBLE_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\uFEFF]")
 PUNCT_CHARS = set(".,،؛;:?؟!()[]\"'«»—-_")
 
@@ -780,6 +788,34 @@ with st.sidebar:
     nama_siswa = st.text_input("Nama / NIM (opsional)", value="")
     strict_rasm = st.checkbox("Mode ketat rasm (jaga alif khanjariyah/هٰذَا)", value=False)
     kirim_sheets = st.checkbox("Kirim rekap ke Google Sheets", value=False)
+
+    st.markdown("---")
+    with st.expander("🔐 Mode Admin", expanded=False):
+        admin_pw = st.text_input("Password Admin", type="password", key="admin_pw_b3")
+        if verify_admin_password(admin_pw):
+            st.success("Admin aktif")
+            st.write(f"Total submit sesi ini: **{len(st.session_state.riwayat_b3)}**")
+            if st.session_state.riwayat_b3:
+                st.dataframe(st.session_state.riwayat_b3, use_container_width=True)
+                buf_adm = io.StringIO()
+                writer_adm = csv.DictWriter(
+                    buf_adm,
+                    fieldnames=["Waktu", "Nama", "Bab", "Mustawa", "Mode", "Rata-rata (%)"],
+                )
+                writer_adm.writeheader()
+                writer_adm.writerows(st.session_state.riwayat_b3)
+                st.download_button(
+                    "⬇️ Ekspor CSV Admin",
+                    data=buf_adm.getvalue().encode("utf-8-sig"),
+                    file_name=f"admin_bab3_istimai_{datetime.now().strftime('%Y%m%d')}.csv",
+                    mime="text/csv",
+                    key="dl_admin_csv_b3",
+                )
+            if st.button("🗑️ Reset Riwayat Sesi", key="btn_reset_riwayat_b3"):
+                st.session_state.riwayat_b3 = []
+                st.rerun()
+        elif admin_pw:
+            st.error("Password admin salah atau ADMIN_PASSWORD belum diatur di Secrets.")
 
 tab_keys = list(bab_cfg["levels"].keys())
 tabs = st.tabs([bab_cfg["levels"][k]["tab_title"] for k in tab_keys])
